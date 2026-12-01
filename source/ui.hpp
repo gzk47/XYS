@@ -76,5 +76,8 @@ void shutdown();
 const char* lastError();
 void draw(const State& state);
 void invalidateIcons();
+// True while a marquee is animating; the main loop uses this to keep redrawing
+// even when there is no input.
+bool marqueeActive();
 
 }  // namespace ui

@@ -21,6 +21,25 @@ namespace {
 constexpr int kWidth = 1280;
 constexpr int kHeight = 720;
 
+// Marquee: pixel-level smooth scrolling. When a selected row's title is wider
+// than the column, slide a srcRect window across the cached texture frame by
+// frame instead of swapping the string per character (which looks jumpy).
+// It runs back and forth, pausing briefly at both ends with no snap-back.
+constexpr int kMarqueeSpeedPxPerSec = 42;      // scroll speed
+constexpr int kMarqueeHoldMs = 1500;           // pause at each end
+constexpr int kMarqueeGapPx = 24;              // gap before the column edge
+
+struct Marquee {
+    std::string key;   // row id; reset when it changes
+    int windowX = 0;   // window left edge (px, rounded)
+    double pos = 0.0;  // precise position (avoids rounding drift)
+    int dir = 1;       // 1 = forward, -1 = backward
+    Uint64 lastTick = 0;  // last advance timestamp
+    Uint64 holdUntil = 0; // pause deadline (ms)
+    bool active = false;  // needs continuous redraw
+};
+static Marquee g_marquee;
+
 SDL_Window* g_window = nullptr;
 SDL_Renderer* g_renderer = nullptr;
 TTF_Font* g_fonts[4] = {nullptr, nullptr, nullptr, nullptr};  // 20 / 24 / 32 / 22
@@ -318,6 +337,67 @@ void drawText(const std::string& text, int x, int y, int fontIndex, SDL_Color co
 void drawTextRight(const std::string& text, int right, int y, int fontIndex,
                    SDL_Color color) {
     drawText(text, right - textWidth(text, fontIndex), y, fontIndex, color);
+}
+
+// Smooth marquee: the full text is already rasterised into a cached texture by
+// makeText; only the clipping window moves here. A changed key (new selected
+// row) restarts from the beginning. If the text fits, it is drawn normally and
+// the marquee stays inactive.
+// Returns whether the animation is active this frame (used by the main loop to
+// decide whether to keep redrawing).
+void drawMarquee(const std::string& text, int x, int y, int maxWidth,
+                 int fontIndex, SDL_Color color, const std::string& key) {
+    SDL_Texture* texture = makeText(text, fontIndex, color);
+    if (!texture) return;
+    int texW = 0, texH = 0;
+    SDL_QueryTexture(texture, nullptr, nullptr, &texW, &texH);
+
+    const Uint64 now = SDL_GetTicks64();
+
+    if (key != g_marquee.key) {
+        g_marquee.key = key;
+        g_marquee.pos = 0.0;
+        g_marquee.windowX = 0;
+        g_marquee.dir = 1;
+        g_marquee.lastTick = now;
+        g_marquee.holdUntil = 0;
+    }
+
+    const int scrollMax = texW - maxWidth;  // maximum window travel
+    if (scrollMax <= 0) {
+        // Text fits: draw it whole, no scrolling
+        SDL_Rect dst = {x, y, texW, texH};
+        SDL_RenderCopy(g_renderer, texture, nullptr, &dst);
+        g_marquee.active = false;
+        return;
+    }
+
+    // Advance by real elapsed time so speed stays consistent across refresh
+    // rates and stalls
+    if (g_marquee.lastTick == 0) g_marquee.lastTick = now;
+    const double dt = (now > g_marquee.lastTick)
+                          ? (double) (now - g_marquee.lastTick) / 1000.0
+                          : 0.0;
+    g_marquee.lastTick = now;
+
+    if (now >= g_marquee.holdUntil) {
+        g_marquee.pos += g_marquee.dir * kMarqueeSpeedPxPerSec * dt;
+        if (g_marquee.pos >= scrollMax) {
+            g_marquee.pos = scrollMax;
+            g_marquee.dir = -1;
+            g_marquee.holdUntil = now + kMarqueeHoldMs;
+        } else if (g_marquee.pos <= 0) {
+            g_marquee.pos = 0;
+            g_marquee.dir = 1;
+            g_marquee.holdUntil = now + kMarqueeHoldMs;
+        }
+    }
+    g_marquee.windowX = (int) g_marquee.pos;
+    g_marquee.active = true;
+
+    SDL_Rect src = {g_marquee.windowX, 0, maxWidth, texH};
+    SDL_Rect dst = {x, y, maxWidth, texH};
+    SDL_RenderCopy(g_renderer, texture, &src, &dst);
 }
 
 void drawTextCentered(const std::string& text, int centerX, int y, int fontIndex,
@@ -719,6 +799,10 @@ void invalidateIcons() {
 void draw(const State& state) {
     const Strings& text = i18n::str();
 
+    // Reset every frame; only drawMarquee for the selected main-list row sets
+    // active again. Menus, dialogs and the backup list stop continuous redraw.
+    g_marquee.active = false;
+
     SDL_SetRenderDrawColor(g_renderer, kBg.r, kBg.g, kBg.b, 255);
     SDL_RenderClear(g_renderer);
 
@@ -781,7 +865,14 @@ void draw(const State& state) {
 
             drawIcon(iconFor(row), 40, y + 12, 56, row.title);
             maskCorners(40, y + 12, 56, 13, selected ? kSelected : kPanel);
-            drawText(fitText(row.title, 1, 420), 108, y + 12, 1, kText);
+            if (selected) {
+                // Smoothly scroll long selected titles; short ones are drawn
+                // whole by drawMarquee
+                drawMarquee(row.title, 108, y + 12, 420 - kMarqueeGapPx, 1,
+                            kText, std::to_string(row.appId) + ":" + row.user);
+            } else {
+                drawText(fitText(row.title, 1, 420), 108, y + 12, 1, kText);
+            }
 
             char meta[64];
             snprintf(meta, sizeof(meta), "%s · %.1f MB", row.user.c_str(),
@@ -1116,6 +1207,10 @@ void draw(const State& state) {
     }
 
     SDL_RenderPresent(g_renderer);
+}
+
+bool marqueeActive() {
+    return g_marquee.active;
 }
 
 }  // namespace ui

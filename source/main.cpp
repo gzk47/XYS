@@ -1824,6 +1824,7 @@ int main(int argc, char** argv) {
     g_statusAt = SDL_GetTicks64();
 
     u64 nextRepeat = 0;
+    u64 nextPageRepeat = 0;
     bool prevUp = false;
     bool prevDown = false;
     bool prevLeft = false;
@@ -1884,10 +1885,12 @@ int main(int argc, char** argv) {
         prevDown = downNow;
 
         int page = 0;
-        if (leftNow && !prevLeft) {
-            page = -kPageRows;
-        } else if (rightNow && !prevRight) {
-            page = kPageRows;
+        if ((leftNow && !prevLeft) || (rightNow && !prevRight)) {
+            page = leftNow ? -kPageRows : kPageRows;
+            nextPageRepeat = now + 200;
+        } else if ((leftNow || rightNow) && now >= nextPageRepeat) {
+            page = leftNow ? -kPageRows : kPageRows;
+            nextPageRepeat = now + 150;
         }
         prevLeft = leftNow;
         prevRight = rightNow;
@@ -2113,7 +2116,17 @@ int main(int argc, char** argv) {
             g_dirty = true;
         }
 
-        if (g_dirty) paint();
+        // Keep redrawing while the marquee animates, even without any input.
+        // Cap animation redraws at ~60 FPS: the panel only shows 60 frames a
+        // second, so repainting on every 1 ms loop iteration just burns power.
+        // Input is still polled every iteration, so latency is unchanged.
+        constexpr u64 kAnimFrameMs = 16;
+        static u64 lastAnimPaint = 0;
+        const u64 animNow = SDL_GetTicks64();
+        if (g_dirty || (ui::marqueeActive() && animNow - lastAnimPaint >= kAnimFrameMs)) {
+            lastAnimPaint = animNow;
+            paint();
+        }
         SDL_Delay(1);
         if (g_quit) break;
     }
