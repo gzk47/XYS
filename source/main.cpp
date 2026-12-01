@@ -1981,7 +1981,7 @@ int main(int argc, char** argv) {
             }
             if (page != 0 && !g_picks.empty()) {
                 const int count = static_cast<int>(g_picks.size());
-                g_pickCursor = ((g_pickCursor + page) % count + count) % count;
+                g_pickCursor = std::min(count - 1, std::max(0, g_pickCursor + page));
                 g_status.clear();
             }
             if (move != 0 && !g_picks.empty()) {
@@ -2051,7 +2051,7 @@ int main(int argc, char** argv) {
             }
             if (!g_saves.empty() && page != 0) {
                 const int count = static_cast<int>(g_saves.size());
-                g_cursor = ((g_cursor + page) % count + count) % count;
+                g_cursor = std::min(count - 1, std::max(0, g_cursor + page));
             }
             if (move != 0 && !g_saves.empty()) {
                 const int count = static_cast<int>(g_saves.size());
