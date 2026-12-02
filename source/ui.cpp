@@ -435,18 +435,27 @@ void drawTextCenteredVC(const std::string& text, int centerX, int centerY,
 
 // Direction-key hints use arrow glyphs instead of literal words because the
 // console shared font is not guaranteed to contain arrow codepoints.
-bool isDirectionKey(const std::string& key) {
-    return key == "Up/Down" || key == "Left/Right";
-}
+enum class HintArrow { None, UpDown, LeftRight };
 
-void keycap(int x, int y, int w, int h, const std::string& key) {
+struct KeyHint {
+    std::string key;
+    std::string label;
+    HintArrow arrow = HintArrow::None;
+};
+
+struct KnownKey {
+    const char* token;
+    HintArrow arrow;
+};
+
+void keycap(int x, int y, int w, int h, const KeyHint& hint) {
     fillRounded(x, y + 1, w, h, 8, kKeyShadow);
     fillRounded(x, y, w, h, 8, kKeyEdge);
     fillRounded(x + 1, y + 1, w - 2, h - 2, 7, kPanel);
-    if (isDirectionKey(key)) {
-        const bool horizontal = key == "Left/Right";
-        const MenuIcon icon =
-            horizontal ? MenuIcon::ArrowLeftRight : MenuIcon::ArrowUpDown;
+    if (hint.arrow != HintArrow::None) {
+        const MenuIcon icon = hint.arrow == HintArrow::LeftRight
+                                  ? MenuIcon::ArrowLeftRight
+                                  : MenuIcon::ArrowUpDown;
         const int size = 20;
         SDL_Texture* arrow = menuIconTexture(icon, size, kSub);
         if (arrow) {
@@ -456,16 +465,16 @@ void keycap(int x, int y, int w, int h, const std::string& key) {
             return;
         }
     }
-    drawTextCenteredVC(key, x + w / 2, y + h / 2, 0, kSub);
+    drawTextCenteredVC(hint.key, x + w / 2, y + h / 2, 0, kSub);
 }
 
-struct KeyHint {
-    std::string key;
-    std::string label;
-};
-
 std::vector<KeyHint> splitHints(const std::string& raw) {
-    static const char* kKnown[] = {"Up/Down", "Left/Right", "ZL", "ZR"};
+    static const KnownKey kKnown[] = {
+        {"Up/Down", HintArrow::UpDown},
+        {"Left/Right", HintArrow::LeftRight},
+        {"ZL", HintArrow::None},
+        {"ZR", HintArrow::None},
+    };
     std::vector<KeyHint> out;
     size_t pos = 0;
     while (pos < raw.size()) {
@@ -476,14 +485,15 @@ std::vector<KeyHint> splitHints(const std::string& raw) {
         while (!item.empty() && item.back() == ' ') item.pop_back();
 
         KeyHint hint;
-        for (const char* known : kKnown) {
-            const std::string key(known);
+        for (const KnownKey& known : kKnown) {
+            const std::string key(known.token);
             if (item.compare(0, key.size(), key) == 0) {
                 size_t start = key.size();
                 while (start < item.size() && item[start] == ' ') ++start;
-                // A bare key such as "Left/Right" still gets an arrow keycap;
-                // only words with a trailing label carry a label field.
+                // A bare direction key still gets an arrow keycap; only
+                // trailing words become a label field.
                 hint.key = key;
+                hint.arrow = known.arrow;
                 if (start < item.size()) hint.label = item.substr(start);
                 break;
             }
@@ -491,7 +501,7 @@ std::vector<KeyHint> splitHints(const std::string& raw) {
         if (hint.key.empty()) {
             const size_t space = item.find(' ');
             // Only short leading tokens ("A", "ZL", "-") are keycaps; keep
-            // phrases such as "Left/Right page" as a single plain label.
+            // longer phrases as a single plain label.
             if (space != std::string::npos && space <= 3) {
                 hint.key = item.substr(0, space);
                 hint.label = item.substr(space + 1);
@@ -508,9 +518,9 @@ std::vector<KeyHint> splitHints(const std::string& raw) {
 
 constexpr int kHintKeyHeight = 28;
 
-int keycapWidth(const std::string& key) {
-    if (isDirectionKey(key)) return 28;
-    const int width = textWidth(key, 0) + 14;
+int keycapWidth(const KeyHint& hint) {
+    if (hint.arrow != HintArrow::None) return 28;
+    const int width = textWidth(hint.key, 0) + 14;
     return width < kHintKeyHeight ? kHintKeyHeight : width;
 }
 
@@ -525,8 +535,8 @@ int drawHintRow(const std::string& raw, int x, int y, int gap) {
             x += textWidth(hint.label, 0) + gap;
             continue;
         }
-        const int keyW = keycapWidth(hint.key);
-        keycap(x, y, keyW, kHintKeyHeight, hint.key);
+        const int keyW = keycapWidth(hint);
+        keycap(x, y, keyW, kHintKeyHeight, hint);
         if (hint.label.empty()) {
             x += keyW + gap;
         } else {
@@ -545,9 +555,9 @@ int hintRowWidth(const std::string& raw, int gap) {
         if (hint.key.empty()) {
             width += textWidth(hint.label, 0);
         } else if (hint.label.empty()) {
-            width += keycapWidth(hint.key);
+            width += keycapWidth(hint);
         } else {
-            width += keycapWidth(hint.key) + 8 + textWidth(hint.label, 0);
+            width += keycapWidth(hint) + 8 + textWidth(hint.label, 0);
         }
         if (i + 1 < hints.size()) width += gap;
     }
@@ -572,10 +582,10 @@ void drawKeyHintCentered(const std::string& raw, int centerX, int y) {
         drawTextCentered(hint.label, centerX, y, 0, kSub);
         return;
     }
-    const int keyW = keycapWidth(hint.key);
+    const int keyW = keycapWidth(hint);
     const int total = keyW + 8 + textWidth(hint.label, 0);
     const int x = centerX - total / 2;
-    keycap(x, y, keyW, kHintKeyHeight, hint.key);
+    keycap(x, y, keyW, kHintKeyHeight, hint);
     drawText(hint.label, x + keyW + 8,
              y + (kHintKeyHeight - TTF_FontHeight(g_fonts[0])) / 2, 0, kSub);
 }
