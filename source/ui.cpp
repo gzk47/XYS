@@ -220,7 +220,7 @@ double roundedBoxDistance(double px, double py, double hx, double hy, double r) 
     return std::sqrt(ax * ax + ay * ay) + std::min(std::max(dx, dy), 0.0) - r;
 }
 
-enum class MenuIcon { Gear, Info, Power };
+enum class MenuIcon { Gear, Info, Power, ArrowUpDown, ArrowLeftRight };
 
 // Signed distance from (x, y) to each menu icon, centred on (0, 0). Every
 // shape is analytic so the rasteriser can anti-alias the edges.
@@ -241,6 +241,28 @@ double menuIconDistance(MenuIcon icon, double x, double y) {
         const double dot = std::sqrt(x * x + (y + 4.4) * (y + 4.4)) - 1.6;
         const double stem = roundedBoxDistance(x, y - 2.2, 1.6, 4.0, 1.2);
         return std::min(ring, std::min(dot, stem));
+    }
+    if (icon == MenuIcon::ArrowUpDown || icon == MenuIcon::ArrowLeftRight) {
+        // Solid isosceles triangle, apex up: vertices (0,-H), (±W,+H).
+        // Signed distance is negative inside via three half-plane edges.
+        const double H = 4.5;
+        const double W = 4.5;
+        const double edge = std::sqrt(4.0 * H * H + W * W);
+        auto triUp = [&](double px, double py) {
+            const double base = py - H;
+            const double right = (px * 2.0 * H - (py + H) * W) / edge;
+            const double left = (-px * 2.0 * H - (py + H) * W) / edge;
+            return std::max(std::max(base, right), left);
+        };
+        const double gap = 1.5;
+        if (icon == MenuIcon::ArrowUpDown) {
+            const double up = triUp(x, y + H + gap);
+            const double down = triUp(x, -(y - H - gap));
+            return std::min(up, down);
+        }
+        const double left = triUp(y, x + H + gap);
+        const double right = triUp(y, -(x - H - gap));
+        return std::min(left, right);
     }
     const double ring = std::abs(len - 8.8) - 1.0;
     const double notch = roundedBoxDistance(x, y + 8.8, 3.6, 2.6, 0.8);
@@ -411,10 +433,30 @@ void drawTextCenteredVC(const std::string& text, int centerX, int centerY,
     drawTextCentered(text, centerX, centerY - h / 2, fontIndex, color);
 }
 
+// Direction-key hints use arrow glyphs instead of literal words because the
+// console shared font is not guaranteed to contain arrow codepoints.
+bool isDirectionKey(const std::string& key) {
+    return key == "上下" || key == "左右" || key == "Left/Right" ||
+           key == "D-pad";
+}
+
 void keycap(int x, int y, int w, int h, const std::string& key) {
     fillRounded(x, y + 1, w, h, 8, kKeyShadow);
     fillRounded(x, y, w, h, 8, kKeyEdge);
     fillRounded(x + 1, y + 1, w - 2, h - 2, 7, kPanel);
+    if (isDirectionKey(key)) {
+        const bool horizontal = key == "左右" || key == "Left/Right";
+        const MenuIcon icon =
+            horizontal ? MenuIcon::ArrowLeftRight : MenuIcon::ArrowUpDown;
+        const int size = 20;
+        SDL_Texture* arrow = menuIconTexture(icon, size, kSub);
+        if (arrow) {
+            SDL_Rect dst = {x + (w - size) / 2, y + (h - size) / 2,
+                            size, size};
+            SDL_RenderCopy(g_renderer, arrow, nullptr, &dst);
+            return;
+        }
+    }
     drawTextCenteredVC(key, x + w / 2, y + h / 2, 0, kSub);
 }
 
@@ -441,11 +483,10 @@ std::vector<KeyHint> splitHints(const std::string& raw) {
             if (item.compare(0, key.size(), key) == 0) {
                 size_t start = key.size();
                 while (start < item.size() && item[start] == ' ') ++start;
-                // A bare key such as "Left/Right" has no label of its own;
-                // leave it as plain text instead of an empty keycap.
-                if (start >= item.size()) break;
+                // A bare key such as "Left/Right" still gets an arrow keycap;
+                // only words with a trailing label carry a label field.
                 hint.key = key;
-                hint.label = item.substr(start);
+                if (start < item.size()) hint.label = item.substr(start);
                 break;
             }
         }
@@ -460,7 +501,7 @@ std::vector<KeyHint> splitHints(const std::string& raw) {
                 hint.label = item;
             }
         }
-        if (!hint.label.empty()) out.push_back(hint);
+        if (!hint.key.empty() || !hint.label.empty()) out.push_back(hint);
         if (sep == std::string::npos) break;
         pos = sep + 8;
     }
@@ -470,6 +511,7 @@ std::vector<KeyHint> splitHints(const std::string& raw) {
 constexpr int kHintKeyHeight = 28;
 
 int keycapWidth(const std::string& key) {
+    if (isDirectionKey(key)) return 28;
     const int width = textWidth(key, 0) + 14;
     return width < kHintKeyHeight ? kHintKeyHeight : width;
 }
@@ -487,8 +529,12 @@ int drawHintRow(const std::string& raw, int x, int y, int gap) {
         }
         const int keyW = keycapWidth(hint.key);
         keycap(x, y, keyW, kHintKeyHeight, hint.key);
-        drawText(hint.label, x + keyW + 8, textY, 0, kSub);
-        x += keyW + 8 + textWidth(hint.label, 0) + gap;
+        if (hint.label.empty()) {
+            x += keyW + gap;
+        } else {
+            drawText(hint.label, x + keyW + 8, textY, 0, kSub);
+            x += keyW + 8 + textWidth(hint.label, 0) + gap;
+        }
     }
     return x;
 }
@@ -500,6 +546,8 @@ int hintRowWidth(const std::string& raw, int gap) {
         const KeyHint& hint = hints[i];
         if (hint.key.empty()) {
             width += textWidth(hint.label, 0);
+        } else if (hint.label.empty()) {
+            width += keycapWidth(hint.key);
         } else {
             width += keycapWidth(hint.key) + 8 + textWidth(hint.label, 0);
         }
@@ -561,8 +609,11 @@ std::string fitText(const std::string& text, int fontIndex, int maxWidth) {
     return out + "…";
 }
 
-void drawTextWrapped(const std::string& text, int x, int y, int maxWidth,
-                     int fontIndex, SDL_Color color, int lineHeight) {
+// Returns the number of lines the text occupies. With draw=false it only
+// measures, so callers can size a container before drawing into it.
+int drawTextWrapped(const std::string& text, int x, int y, int maxWidth,
+                    int fontIndex, SDL_Color color, int lineHeight,
+                    bool draw = true) {
     // Split into words. ASCII words travel together so English breaks between
     // words, while CJK glyphs stay individual and join without spaces.
     std::vector<std::string> words;
@@ -602,10 +653,12 @@ void drawTextWrapped(const std::string& text, int x, int y, int maxWidth,
     }
 
     std::string line;
+    int lines = 0;
     for (const std::string& word : words) {
         if (word == "\n") {
-            if (!line.empty()) drawText(line, x, y, fontIndex, color);
+            if (draw && !line.empty()) drawText(line, x, y, fontIndex, color);
             y += lineHeight;
+            ++lines;
             line.clear();
             continue;
         }
@@ -614,14 +667,19 @@ void drawTextWrapped(const std::string& text, int x, int y, int maxWidth,
             !line.empty() && static_cast<unsigned char>(line.back()) < 0x80;
         const std::string next = line + (wordAscii && lineAscii ? " " : "") + word;
         if (!line.empty() && textWidth(next, fontIndex) > maxWidth) {
-            drawText(line, x, y, fontIndex, color);
+            if (draw) drawText(line, x, y, fontIndex, color);
             y += lineHeight;
+            ++lines;
             line = word;
         } else {
             line = next;
         }
     }
-    if (!line.empty()) drawText(line, x, y, fontIndex, color);
+    if (!line.empty()) {
+        if (draw) drawText(line, x, y, fontIndex, color);
+        ++lines;
+    }
+    return lines;
 }
 
 SDL_Texture* iconFor(const Row& row) {
@@ -807,9 +865,9 @@ void draw(const State& state) {
     SDL_RenderClear(g_renderer);
 
     // Header.
-    const int headerCenter = 6 + 80 / 2;
+    const int headerCenter = 6 + 78 / 2;
     const int titleFontH = TTF_FontHeight(g_fonts[2]);
-    card(16, 6, 1248, 80, 16);
+    card(16, 6, 1248, 78, 16);
 
     const auto statusPill = [&](int right, int y, const std::string& label,
                                 SDL_Color dot) {
@@ -829,13 +887,13 @@ void draw(const State& state) {
     drawText(fitText(text.subtitle, 1, 420), 156, headerCenter - subtitleH / 2,
              1, kMuted);
     fill(140, headerCenter - subtitleH / 2 + 2, 1, subtitleH - 4, kLine);
-    statusPill(1240, 16, state.cloud ? text.cloudOn : text.cloudOff,
+    statusPill(1240, 15, state.cloud ? text.cloudOn : text.cloudOff,
                state.cloud ? kAccent : kMuted);
-    statusPill(1240, 50, state.sdOk ? text.sdOk : text.sdMissing,
+    statusPill(1240, 49, state.sdOk ? text.sdOk : text.sdMissing,
                state.sdOk ? kGreen : kRed);
 
     // Save list.
-    card(16, 95, 783, 536, 16);
+    card(16, 92, 783, 536, 16);
 
     const int rowHeight = 88;
     const int visibleRows = 6;
@@ -846,14 +904,14 @@ void draw(const State& state) {
     if (first < 0) first = 0;
 
     if (state.rows.empty()) {
-        drawTextCentered(text.noSaves, 404, 340, 1, kSub);
+        drawTextCentered(text.noSaves, 404, 337, 1, kSub);
     } else {
         for (int i = 0; i < visibleRows; ++i) {
             const int index = first + i;
             if (index >= static_cast<int>(state.rows.size())) break;
 
             const Row& row = state.rows[index];
-            const int y = 104 + i * rowHeight;
+            const int y = 101 + i * rowHeight;
             const bool selected = index == state.cursor;
             if (selected) {
                 fillRounded(24, y - 2, 767, 84, 12, kSelectedLine);
@@ -894,12 +952,12 @@ void draw(const State& state) {
     }
 
     // Preview panel.
-    card(808, 95, 456, 536, 16);
+    card(808, 92, 456, 536, 16);
 
     if (!state.rows.empty()) {
         const Row& row = state.rows[state.cursor];
-        drawIcon(iconFor(row), 918, 144, 236, row.title);
-        maskCorners(918, 144, 236, 26, kPanel);
+        drawIcon(iconFor(row), 918, 141, 236, row.title);
+        maskCorners(918, 141, 236, 26, kPanel);
 
         std::string title = fitText(row.title, 1, row.bcat ? 300 : 400);
         if (row.bcat) {
@@ -907,15 +965,15 @@ void draw(const State& state) {
             const int chipW = textWidth(chip, 0) + 22;
             const int start =
                 1036 - (textWidth(title, 1) + 10 + chipW) / 2;
-            drawText(title, start, 414, 1, kText);
+            drawText(title, start, 411, 1, kText);
             const int chipX = start + textWidth(title, 1) + 10;
-            pill(chipX, 410, chipW, 28, kPillFill, kPillLine);
-            drawTextCenteredVC(chip, chipX + chipW / 2, 424, 0, kAccent);
+            pill(chipX, 407, chipW, 28, kPillFill, kPillLine);
+            drawTextCenteredVC(chip, chipX + chipW / 2, 421, 0, kAccent);
         } else {
-            drawTextCentered(title, 1036, 414, 1, kText);
+            drawTextCentered(title, 1036, 411, 1, kText);
         }
 
-        fill(872, 456, 328, 1, kHair);
+        fill(872, 453, 328, 1, kHair);
 
         std::string latestValue = row.backups > 0 ? row.latest : text.noBackup;
         const std::string countValue =
@@ -925,7 +983,7 @@ void draw(const State& state) {
                                        text.titleIdLabel};
         std::string values[3] = {latestValue, countValue, idValue};
         for (int i = 0; i < 3; ++i) {
-            const int y = 484 + i * 38;
+            const int y = 481 + i * 38;
             drawText(labels[i], 872, y, 0, kMuted);
             drawTextRight(fitText(values[i], 0, 260), 1200, y, 0,
                           i == 1 ? kAccent : kSub);
@@ -934,9 +992,9 @@ void draw(const State& state) {
 
     // Footer. Kept on the list screen; a modal dims it together with the rest
     // of the background instead of leaving the bottom row empty.
-    card(16, 640, 1248, 76, 14);
-    drawHintRow(text.hints, 32, 650, 28);
-    drawText(fitText(state.status, 0, 1200), 32, 686, 0, kAccent);
+    card(16, 636, 1248, 78, 16);
+    drawHintRow(text.hints, 32, 646, 28);
+    drawText(fitText(state.status, 0, 1200), 32, 682, 0, kAccent);
 
     if (state.picking) {
         fill(0, 0, kWidth, kHeight, kScrim);
@@ -1017,22 +1075,32 @@ void draw(const State& state) {
         const int dividerY = menuTop + 84 + 3 * itemHeight - 6;
         fill(340, dividerY, 600, 1, kHair);
         const int menuGap = hintGapFor(text.menuHint, 600);
+        // Centre the hint row between the divider and the card bottom.
         drawHintRow(text.menuHint,
                     640 - hintRowWidth(text.menuHint, menuGap) / 2,
-                    dividerY + 16, menuGap);
+                    dividerY + 32, menuGap);
     } else if (state.screen == Screen::Settings) {
         fill(0, 0, kWidth, kHeight, kBg);
-        card(16, 6, 1248, 80, 16);
+        card(16, 6, 1248, 78, 16);
         drawHeaderTitle(text.settingsTitle);
-        statusPill(1240, 32, state.cloud ? text.cloudOn : text.cloudOff,
+        statusPill(1240, 31, state.cloud ? text.cloudOn : text.cloudOff,
                    state.cloud ? kAccent : kMuted);
 
-        card(160, 95, 960, 536, 16);
+        card(160, 92, 960, 536, 16);
 
-        const int fieldHeight = 57;
-        const int fieldTop = 104;
+        // Text fields carry a label and a value on two lines, switches are
+        // single-line. Give each type its own height so neither looks cramped.
+        const int fieldTop = 103;
         const int fieldX = 336;
         const int fieldRight = 1072;
+        const auto fieldHeight = [](int i) {
+            return (i >= 4 && i <= 7) ? 52 : 62;
+        };
+        const auto fieldY = [&](int i) {
+            int y = fieldTop;
+            for (int k = 0; k < i; ++k) y += fieldHeight(k);
+            return y;
+        };
 
         const auto group = [&](int y, const char* label) {
             const int cy = y + 1 + TTF_FontHeight(g_fonts[0]) / 2;
@@ -1042,26 +1110,28 @@ void draw(const State& state) {
             fill(lineX, cy, 296 - lineX, 1, kPillLine);
         };
         group(fieldTop + 2, text.settingsCloudGroup);
-        group(fieldTop + 3 * fieldHeight + 2, text.settingsLocalGroup);
+        group(fieldY(3) + 2, text.settingsLocalGroup);
 
         const int fieldCount = static_cast<int>(state.fields.size());
         for (int i = 0; i < fieldCount; ++i) {
             const FieldRow& field = state.fields[i];
-            const int y = fieldTop + i * fieldHeight;
+            const int y = fieldY(i);
+            const int h = fieldHeight(i);
             const bool selected = i == state.fieldCursor;
             if (selected) {
-                fillRounded(320, y - 2, 784, 56, 10, kSelectedLine);
-                fillRounded(321, y - 1, 782, 54, 9, kSelected);
-                fillRounded(322, y + 11, 3, 34, 2, kAccent);
+                const int barY = y - 1 + (h - 34) / 2;
+                fillRounded(320, y - 2, 784, h, 10, kSelectedLine);
+                fillRounded(321, y - 1, 782, h - 2, 9, kSelected);
+                fillRounded(322, barY, 3, 34, 2, kAccent);
             } else if (i != 0 && i != 3) {
                 fill(fieldX, y - 2, fieldRight - fieldX, 1, kHair);
             }
 
             const bool isSwitch = i >= 4 && i <= 7;
             if (isSwitch) {
-                drawText(field.label, fieldX, y + 16, 0, kText);
+                const int ty = y + (h - 24) / 2;
+                drawText(field.label, fieldX, y + (h - 23) / 2, 0, kText);
                 const int tx = 1024;
-                const int ty = y + 16;
                 if (field.value == text.settingsOn) {
                     fillRounded(tx, ty, 48, 24, 12, kAccent);
                     fillRounded(tx + 27, ty + 3, 18, 18, 9, kPanel);
@@ -1071,7 +1141,9 @@ void draw(const State& state) {
                     fillRounded(tx + 3, ty + 3, 18, 18, 9, kPanel);
                 }
             } else {
-                drawText(field.label, fieldX, y + 4, 0, kSub);
+                const int labelY = y + 3;
+                const int valueY = y + 27;
+                drawText(field.label, fieldX, labelY, 0, kSub);
 
                 int valueWidth = fieldRight - fieldX;
                 if (selected && !state.fieldExample.empty()) {
@@ -1079,7 +1151,7 @@ void draw(const State& state) {
                         fieldX + textWidth(field.label, 0) + 24;
                     drawTextRight(
                         fitText(state.fieldExample, 0, fieldRight - labelRight),
-                        fieldRight, y + 4, 0, kMuted);
+                        fieldRight, labelY, 0, kMuted);
                 }
 
                 std::string value = field.value;
@@ -1091,9 +1163,9 @@ void draw(const State& state) {
                         field.emptyValue.empty() ? text.notSet
                                                  : field.emptyValue;
                     drawText(fitText(placeholder, 0, valueWidth), fieldX,
-                             y + 26, 0, kMuted);
+                             valueY + 2, 0, kMuted);
                 } else {
-                    drawText(fitText(value, 3, valueWidth), fieldX, y + 24, 3,
+                    drawText(fitText(value, 3, valueWidth), fieldX, valueY, 3,
                              kText);
                 }
             }
@@ -1102,31 +1174,32 @@ void draw(const State& state) {
             if (i == 4) switchHint = text.hintSnapshot;
             if (i == 5) switchHint = text.hintSound;
             if (i == 6) switchHint = text.hintJksv;
+            const int hintY = y + (h - 23) / 2;
             if (selected && switchHint) {
                 const int labelRight = fieldX + textWidth(field.label, 0) + 24;
                 drawTextRight(fitText(switchHint, 0, 1000 - labelRight), 1000,
-                              y + 16, 0, kMuted);
+                              hintY, 0, kMuted);
             } else if (i == 7 && selected) {
                 const int labelRight = fieldX + textWidth(field.label, 0) + 24;
                 const int right = 1000;
                 drawTextRight(fitText(text.exampleBcat, 0, right - labelRight),
-                              right, y + 16, 0, kMuted);
+                              right, hintY, 0, kMuted);
             }
         }
 
-        card(16, 640, 1248, 76, 14);
-        drawHintRow(text.settingsHint, 32, 650, 40);
-        drawText(fitText(state.status, 0, 1200), 32, 686, 0, kAccent);
+        card(16, 636, 1248, 78, 16);
+        drawHintRow(text.settingsHint, 32, 646, 40);
+        drawText(fitText(state.status, 0, 1200), 32, 682, 0, kAccent);
     } else if (state.screen == Screen::About) {
         fill(0, 0, kWidth, kHeight, kBg);
-        card(16, 6, 1248, 80, 16);
+        card(16, 6, 1248, 78, 16);
         drawHeaderTitle(text.aboutTitle);
 
-        card(160, 95, 960, 536, 16);
+        card(160, 92, 960, 536, 16);
 
         const int iconSize = 160;
         const int iconX = 200;
-        const int iconY = 128;
+        const int iconY = 125;
         SDL_Texture* icon = fileTexture(state.aboutIconPath);
         if (icon) {
             SDL_Rect dst = {iconX, iconY, iconSize, iconSize};
@@ -1138,38 +1211,50 @@ void draw(const State& state) {
                              iconY + iconSize / 2 - 18, 2, kSub);
         }
 
-        drawText("XYS", 392, 138, 2, kText);
+        drawText("XYS", 392, 135, 2, kText);
 
         drawText(i18n::format(text.aboutVersionFmt, state.version.c_str()), 394,
-                 191, 0, kMuted);
+                 188, 0, kMuted);
 
         drawText(i18n::format(text.aboutAuthorFmt, state.author.c_str()), 394,
-                 228, 0, kMuted);
-        drawText(text.aboutRepo, 394, 265, 0, kAccent);
+                 225, 0, kMuted);
+        drawText(text.aboutRepo, 394, 262, 0, kAccent);
 
-        drawText(fitText(text.aboutIntro, 1, 880), 200, 344, 1, kText);
-        drawText(fitText(text.aboutIntro2, 0, 880), 200, 390, 0, kSub);
-        drawText(fitText(text.aboutLibs, 0, 880), 200, 426, 0, kSub);
+        drawText(fitText(text.aboutIntro, 1, 880), 200, 341, 1, kText);
+        drawText(fitText(text.aboutIntro2, 0, 880), 200, 387, 0, kSub);
+        drawText(fitText(text.aboutLibs, 0, 880), 200, 423, 0, kSub);
 
-        fill(200, 508, 880, 1, kHair);
-        drawKeyHintCentered(text.aboutHint, 640, 558);
+        fill(200, 505, 880, 1, kHair);
+        drawKeyHintCentered(text.aboutHint, 640, 552);
     }
 
     if (state.prompt) {
         fill(0, 0, kWidth, kHeight, kScrim);
-        card(320, 236, 640, 248, 18);
         // Long game names would run past the dialog edges, so drop to the
         // smaller font before truncating the title.
         int titleFont = 2;
         if (textWidth(state.promptTitle, titleFont) > 560) titleFont = 1;
+
+        // Size the card from the wrapped message so long warnings (e.g. BCAT)
+        // cannot overlap the key hints, and keep the card vertically centred.
+        const int kLineH = 28;
+        const int lines = drawTextWrapped(state.promptMessage, 368, 0, 544, 0,
+                                          kSub, kLineH, false);
+        const int cardH = 164 + lines * kLineH;
+        const int cardY = (kHeight - cardH) / 2;
+        card(320, cardY, 640, cardH, 18);
+
         drawTextCentered(fitText(state.promptTitle, titleFont, 560), 640,
-                         titleFont == 2 ? 258 : 264, titleFont, kText);
-        drawTextWrapped(state.promptMessage, 368, 314, 544, 0, kSub, 28);
-        fill(368, 392, 544, 1, kHair);
+                         cardY + (titleFont == 2 ? 22 : 28), titleFont, kText);
+        drawTextWrapped(state.promptMessage, 368, cardY + 78, 544, 0, kSub,
+                        kLineH);
+        const int hairY = cardY + 78 + lines * kLineH + 12;
+        fill(368, hairY, 544, 1, kHair);
         const int promptGap = hintGapFor(state.promptHint, 544);
+        // Centre the hint row in the area between the hairline and card bottom.
         drawHintRow(state.promptHint,
-                    640 - hintRowWidth(state.promptHint, promptGap) / 2, 408,
-                    promptGap);
+                    640 - hintRowWidth(state.promptHint, promptGap) / 2,
+                    hairY + 23, promptGap);
     }
 
     if (state.progress >= 0) {
@@ -1203,7 +1288,9 @@ void draw(const State& state) {
         const std::string hint =
             state.progressHint.empty() ? text.progressHint : state.progressHint;
         const int hintGap = hintGapFor(hint, 544);
-        drawHintRow(hint, 640 - hintRowWidth(hint, hintGap) / 2, 410, hintGap);
+        // Centre the hint row between the bar and the card bottom.
+        drawHintRow(hint, 640 - hintRowWidth(hint, hintGap) / 2,
+                    barY + barHeight + 36, hintGap);
     }
 
     SDL_RenderPresent(g_renderer);
