@@ -967,19 +967,8 @@ void draw(const State& state) {
         drawIcon(iconFor(row), 918, 141, 236, row.title);
         maskCorners(918, 141, 236, 26, kPanel);
 
-        std::string title = fitText(row.title, 1, row.bcat ? 300 : 400);
-        if (row.bcat) {
-            const std::string chip = text.bcatLabel;
-            const int chipW = textWidth(chip, 0) + 22;
-            const int start =
-                1036 - (textWidth(title, 1) + 10 + chipW) / 2;
-            drawText(title, start, 411, 1, kText);
-            const int chipX = start + textWidth(title, 1) + 10;
-            pill(chipX, 407, chipW, 28, kPillFill, kPillLine);
-            drawTextCenteredVC(chip, chipX + chipW / 2, 421, 0, kAccent);
-        } else {
-            drawTextCentered(title, 1036, 411, 1, kText);
-        }
+        std::string title = fitText(row.title, 1, 400);
+        drawTextCentered(title, 1036, 411, 1, kText);
 
         fill(872, 453, 328, 1, kHair);
 
