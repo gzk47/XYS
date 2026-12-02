@@ -436,8 +436,7 @@ void drawTextCenteredVC(const std::string& text, int centerX, int centerY,
 // Direction-key hints use arrow glyphs instead of literal words because the
 // console shared font is not guaranteed to contain arrow codepoints.
 bool isDirectionKey(const std::string& key) {
-    return key == "上下" || key == "左右" || key == "Left/Right" ||
-           key == "D-pad";
+    return key == "Up/Down" || key == "Left/Right";
 }
 
 void keycap(int x, int y, int w, int h, const std::string& key) {
@@ -445,7 +444,7 @@ void keycap(int x, int y, int w, int h, const std::string& key) {
     fillRounded(x, y, w, h, 8, kKeyEdge);
     fillRounded(x + 1, y + 1, w - 2, h - 2, 7, kPanel);
     if (isDirectionKey(key)) {
-        const bool horizontal = key == "左右" || key == "Left/Right";
+        const bool horizontal = key == "Left/Right";
         const MenuIcon icon =
             horizontal ? MenuIcon::ArrowLeftRight : MenuIcon::ArrowUpDown;
         const int size = 20;
@@ -466,8 +465,7 @@ struct KeyHint {
 };
 
 std::vector<KeyHint> splitHints(const std::string& raw) {
-    static const char* kKnown[] = {"上下", "左右", "Left/Right", "D-pad", "ZL",
-                                   "ZR"};
+    static const char* kKnown[] = {"Up/Down", "Left/Right", "ZL", "ZR"};
     std::vector<KeyHint> out;
     size_t pos = 0;
     while (pos < raw.size()) {
