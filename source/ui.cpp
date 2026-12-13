@@ -1021,8 +1021,11 @@ void draw(const State& state) {
                     fillRounded(277, y - 1, 726, 46, 9, kSelected);
                     fillRounded(278, y + 8, 3, 28, 2, kAccent);
                 }
-                drawText(fitText(pick.time, 1, 540), 296, y + 5, 1, kText);
-                drawTextRight(pick.source, 984, y + 10, 0, kSub);
+                const int rowTop = y - 2;
+                const int dateTop = rowTop + (48 - TTF_FontHeight(g_fonts[1])) / 2;
+                const int srcTop = rowTop + (48 - TTF_FontHeight(g_fonts[0])) / 2;
+                drawText(fitText(pick.time, 1, 540), 296, dateTop, 1, kText);
+                drawTextRight(pick.source, 984, srcTop, 0, kSub);
             }
         }
 
